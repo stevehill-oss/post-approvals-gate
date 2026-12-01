@@ -1617,6 +1617,493 @@ textarea.field {
 }
 
 /* ------------------------------------------------------------------ */
+/* Images: staging tray, drop zones and the card grid                  */
+/* ------------------------------------------------------------------ */
+
+.add-form,
+.card-edit {
+  position: relative;
+}
+
+.media-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.media-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.card-edit .media-tray {
+  margin-bottom: 10px;
+}
+
+.card-edit .media-bar {
+  margin-bottom: 12px;
+}
+
+.media-hint {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.media-tray {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.tray-item {
+  position: relative;
+  aspect-ratio: 1;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--cell);
+  border: 1px solid var(--border);
+  animation: rise 0.25s var(--ease-out) both;
+}
+
+.tray-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.tray-item--busy {
+  display: grid;
+  place-items: center;
+  background: linear-gradient(90deg, var(--sk-a) 25%, var(--sk-b) 37%, var(--sk-a) 63%);
+  background-size: 400% 100%;
+  animation: shimmer 1.4s ease infinite;
+}
+
+.spinner--sm {
+  width: 20px;
+  height: 20px;
+  border-width: 2px;
+}
+
+/* Sits on top of a photo, so it keeps a dark chip in both themes */
+.tray-remove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(10, 12, 17, 0.72);
+  color: #ffffff;
+  cursor: pointer;
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 0.2s ease, transform 0.12s ease;
+}
+
+.tray-remove:hover {
+  background: var(--danger-solid);
+}
+
+.tray-remove:active {
+  transform: scale(0.92);
+}
+
+.tray-remove .icon {
+  width: 14px;
+  height: 14px;
+  stroke-width: 2.4;
+}
+
+/* Shown while image files are dragged over the add form or a card being edited */
+.drop-active::after {
+  content: "Drop images to attach";
+  position: absolute;
+  inset: -6px;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  border: 2px dashed var(--accent);
+  border-radius: var(--radius-md);
+  background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--glass-strong);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  color: var(--accent-text);
+  font-weight: 600;
+  font-size: 15px;
+  text-align: center;
+  pointer-events: none;
+}
+
+/* Card thumbnails, laid out like X: 1 wide, 2 side by side, 3 as one tall plus two, 4 as 2 by 2 */
+.media-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+  width: 100%;
+  max-width: 560px;
+  aspect-ratio: 16 / 9;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--border);
+}
+
+.media-grid[data-count="1"] {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  max-height: 520px;
+}
+
+.media-grid[data-count="2"] {
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.media-grid[data-count="3"] .media-item:first-child {
+  grid-row: span 2;
+}
+
+.media-item {
+  position: relative;
+  display: block;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: var(--cell);
+  cursor: zoom-in;
+  overflow: hidden;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.media-item img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 0.35s var(--ease-out), filter 0.2s ease;
+}
+
+.media-item:hover img {
+  transform: scale(1.03);
+  filter: brightness(1.06);
+}
+
+.media-item:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+/* ------------------------------------------------------------------ */
+/* Links in post text and link preview cards                           */
+/* ------------------------------------------------------------------ */
+
+.card-link {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+
+.card-link:hover {
+  text-decoration-thickness: 2px;
+}
+
+.link-slot {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.link-body,
+.link-slot > .link-card,
+.link-note {
+  width: 100%;
+  max-width: 560px;
+}
+
+.link-note {
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--btn);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.link-card {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  color: inherit;
+  text-decoration: none;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--cell);
+  transition: border-color 0.2s ease, background-color 0.2s ease;
+}
+
+.link-card:hover {
+  border-color: var(--border-strong);
+  background: var(--cell-hover);
+}
+
+.link-card-media {
+  display: block;
+  aspect-ratio: 1.91 / 1;
+  overflow: hidden;
+  background: var(--btn);
+  border-bottom: 1px solid var(--border);
+}
+
+.link-card-media img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.link-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 10px 12px 12px;
+}
+
+.link-card-site {
+  font-size: 12.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.link-card-title,
+.link-card-desc,
+.link-card-url {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.link-card-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text);
+}
+
+.link-card-desc {
+  font-size: 13.5px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.link-card-url {
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--accent-text);
+}
+
+.link-card--compact {
+  flex-direction: row;
+  align-items: stretch;
+}
+
+.link-card-thumb {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 88px;
+  min-height: 88px;
+  background: var(--btn);
+  border-right: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.link-card-thumb .icon {
+  width: 26px;
+  height: 26px;
+  stroke-width: 1.8;
+}
+
+.link-card--compact .link-card-body {
+  flex: 1 1 auto;
+  justify-content: center;
+}
+
+.link-card--loading .link-card-thumb {
+  background: linear-gradient(90deg, var(--sk-a) 25%, var(--sk-b) 37%, var(--sk-a) 63%);
+  background-size: 400% 100%;
+  animation: shimmer 1.4s ease infinite;
+}
+
+/* ------------------------------------------------------------------ */
+/* Image viewer                                                        */
+/* ------------------------------------------------------------------ */
+
+.lightbox {
+  width: min(1100px, calc(100vw - 24px));
+  height: min(92vh, 900px);
+  height: min(92dvh, 900px);
+  max-height: none;
+}
+
+.lightbox-inner {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.lightbox-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px 10px 18px;
+  border-bottom: 1px solid var(--border);
+}
+
+.lightbox-count {
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.lightbox-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lightbox-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 14px;
+  overflow: hidden;
+}
+
+.lightbox-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  transition: filter 0.35s ease;
+}
+
+/* The small thumbnail shows blurred until the full image arrives */
+.lightbox-img--loading {
+  filter: blur(14px);
+}
+
+.lightbox-nav {
+  position: absolute;
+  top: 50%;
+  width: 44px;
+  min-height: 44px;
+  border-radius: 50%;
+  background: var(--glass-strong);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  box-shadow: var(--shadow-sm);
+  transform: translateY(-50%);
+}
+
+.lightbox-nav:hover {
+  background: var(--glass-strong);
+  border-color: var(--border-strong);
+}
+
+.lightbox-nav:active {
+  transform: translateY(-50%) scale(0.94);
+}
+
+.lightbox-nav--prev {
+  left: 14px;
+}
+
+.lightbox-nav--next {
+  right: 14px;
+}
+
+.lightbox-status {
+  position: absolute;
+  left: 50%;
+  bottom: 18px;
+  max-width: calc(100% - 32px);
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--glass-strong);
+  color: var(--muted);
+  font-size: 12.5px;
+  text-align: center;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+@media (pointer: coarse) {
+  .tray-remove {
+    width: 32px;
+    height: 32px;
+  }
+}
+
+@media (max-width: 640px) {
+  .lightbox {
+    width: calc(100vw - 16px);
+    height: calc(100vh - 16px);
+    height: calc(100dvh - 16px);
+  }
+
+  .lightbox-bar {
+    padding: 8px 8px 8px 14px;
+  }
+
+  .lightbox-stage {
+    padding: 8px;
+  }
+
+  .lightbox-nav {
+    width: 40px;
+    min-height: 40px;
+  }
+
+  .lightbox-nav--prev {
+    left: 8px;
+  }
+
+  .lightbox-nav--next {
+    right: 8px;
+  }
+
+  .media-tray {
+    gap: 6px;
+  }
+
+  .link-card-thumb {
+    width: 72px;
+    min-height: 72px;
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* Toasts                                                              */
 /* ------------------------------------------------------------------ */
 
@@ -1884,5 +2371,14 @@ textarea.field {
 
   .blob {
     will-change: auto;
+  }
+
+  .media-item:hover img,
+  .tray-remove:active {
+    transform: none;
+  }
+
+  .lightbox-nav:active {
+    transform: translateY(-50%);
   }
 }

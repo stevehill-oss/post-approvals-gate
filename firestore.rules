@@ -38,7 +38,20 @@ service cloud.firestore {
 
     match /posts/{postId} {
       allow read: if isMember();
-      allow create, update: if isMember() && isValidPost(request.resource.data);
+      allow create, update: if isMember() && isValidPost(request.resource.data)
+        && (!('images' in request.resource.data)
+          || (request.resource.data.images is list && request.resource.data.images.size() <= 4));
+      allow delete: if isMember();
+    }
+
+    // Full-size post images, stored as compressed data URLs (the free plan has no Storage).
+    match /postImages/{imageId} {
+      allow read: if isMember();
+      allow create: if isMember()
+        && request.resource.data.data is string
+        && request.resource.data.data.size() < 1000000
+        && request.resource.data.postId is string;
+      allow update: if false;
       allow delete: if isMember();
     }
 

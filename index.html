@@ -140,6 +140,18 @@
                   <span id="post-count" class="counter">0 / 280</span>
                 </div>
               </div>
+              <div class="field-group media-group">
+                <div id="add-media" class="media-tray" hidden></div>
+                <div class="media-bar">
+                  <button id="add-image-btn" class="btn btn--ghost btn--sm" type="button">
+                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4zM4 16l5-5 4 4 2.5-2.5L20 17M15 9h.01"/></svg>
+                    <span>Add images</span>
+                  </button>
+                  <span id="add-media-hint" class="media-hint" aria-live="polite">Up to 4 images. You can also drop or paste them.</span>
+                  <input id="add-image-input" type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple hidden tabindex="-1">
+                </div>
+                <div id="add-link" class="link-slot" hidden></div>
+              </div>
               <div class="field-group">
                 <label for="post-date" class="label">Planned date</label>
                 <div class="date-row">
@@ -255,6 +267,33 @@
         <ul id="member-list" class="member-list"></ul>
         <p id="member-empty" class="muted" hidden>No members yet. Add an email address above to give someone access.</p>
         <p id="member-error" class="notice notice--error" hidden></p>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="lightbox" class="modal lightbox" aria-labelledby="lightbox-count">
+    <div class="lightbox-inner">
+      <div class="lightbox-bar">
+        <h2 id="lightbox-count" class="lightbox-count">Image</h2>
+        <div class="lightbox-actions">
+          <button id="lightbox-download" class="btn btn--ghost btn--sm" type="button" aria-label="Download image">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
+            <span class="btn-label">Download</span>
+          </button>
+          <button id="lightbox-close" class="btn btn--icon" type="button" aria-label="Close">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="lightbox-stage">
+        <img id="lightbox-img" class="lightbox-img" alt="">
+        <button id="lightbox-prev" class="btn btn--icon lightbox-nav lightbox-nav--prev" type="button" aria-label="Previous image" hidden>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>
+        </button>
+        <button id="lightbox-next" class="btn btn--icon lightbox-nav lightbox-nav--next" type="button" aria-label="Next image" hidden>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+        </button>
+        <p id="lightbox-status" class="lightbox-status" role="status" hidden></p>
       </div>
     </div>
   </dialog>

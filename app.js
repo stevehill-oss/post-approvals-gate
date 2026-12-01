@@ -18,6 +18,23 @@ const CONNECT_NOTE_MS = 10000;  // show "Still connecting..." after this
 const OFFLINE_HINT_MS = 6000;   // a write still pending after this is treated as offline
 const FLASH_MS = 1800;          // highlight after jumping to a card
 
+/* Images: compressed in the browser and stored in Firestore (the free plan has no Storage). */
+const MAX_IMAGES = 4;                     // X allows up to 4 images per post
+const MAX_FILE_BYTES = 20 * 1024 * 1024;  // refuse files bigger than 20 MB before decoding
+const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"];
+const IMAGE_EXT = /\.(jpe?g|png|webp|gif)$/i;
+const FULL_EDGE = 1600;                   // long edge of the stored full image, in pixels
+const FULL_MAX_CHARS = 700000;            // full image data URL stays under this
+const THUMB_EDGE = 560;                   // long edge of the thumbnail kept on the post
+const THUMB_MAX_CHARS = 80000;          // thumbnail data URL stays under this
+const QUALITY_STEPS = [0.85, 0.75, 0.65, 0.55, 0.45, 0.35];
+
+/* Link previews from Microlink's free API (no key, about 50 lookups a day). */
+const MICROLINK_API = "https://api.microlink.io/?url=";
+const PREVIEW_DEBOUNCE_MS = 800;
+const PREVIEW_TIMEOUT_MS = 12000;
+const X_CARD_NOTE = "X will not show this link card because the post has images.";
+
 const STATUSES = ["pending", "approved", "rejected"];
 const STATUS_LABEL = { pending: "Pending", approved: "Approved", rejected: "Rejected" };
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July",
@@ -32,6 +49,9 @@ const ICONS = {
   cross: "M6 6l12 12M18 6L6 18",
   edit: "M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4",
   trash: "M4 7h16M10 7V4.5h4V7M6.5 7l1 13h9l1-13",
+  image: "M4 5h16v14H4zM4 16l5-5 4 4 2.5-2.5L20 17M15 9h.01",
+  link: "M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1",
+  refresh: "M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -69,6 +89,20 @@ const cardEls = new Map();      // id -> card element (kept so focus and typing 
 const notesTimers = new Map();  // id -> idle save timer
 const removeArmed = new Map();  // id -> timer for the two-click remove
 const memberArmed = new Map();  // member email -> timer for the two-click remove
+
+/* Images and link previews */
+const addImages = [];           // images staged in the add form: { key, data, thumb, w, h, isNew }
+let addBusy = 0;                // add form images still being compressed
+const fullImageCache = new Map(); // postImages id -> promise of the full data URL
+const previewCache = new Map(); // url -> promise of a Microlink result (one fetch per session)
+const previewResults = new Map(); // url -> settled Microlink result, for instant lookups
+const previewBusy = new Set();  // post ids with a preview fetch in flight
+let addPreview = { url: "", loading: false, result: null };
+let addPreviewTimer = null;
+let limitToastShown = false;
+let outputType = "";            // "image/webp" or "image/jpeg", picked once
+let keySeq = 0;
+const lightbox = { images: [], index: 0, postDate: "", token: 0 };
 
 let unsubPosts = null;
 let unsubMembers = null;
@@ -401,7 +435,16 @@ function wireStaticUi() {
   $("post-text").addEventListener("input", () => {
     updateAddCounter();
     hideAddError();
+    scheduleAddPreview();
   });
+  $("post-text").addEventListener("paste", (e) => onPasteImages(e, addTarget));
+  $("add-image-btn").addEventListener("click", () => $("add-image-input").click());
+  $("add-image-input").addEventListener("change", (e) => {
+    const files = [...e.target.files];
+    e.target.value = ""; // so the same file can be picked again
+    addFilesTo(addTarget, files);
+  });
+  wireDropZone($("add-form"), () => addTarget);
   $("post-text").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
@@ -441,6 +484,40 @@ function wireStaticUi() {
   $("member-list").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-member-id]");
     if (btn) onMemberRemove(btn.dataset.memberId);
+  });
+
+  const lb = $("lightbox");
+  $("lightbox-close").addEventListener("click", () => lb.close());
+  $("lightbox-prev").addEventListener("click", () => stepLightbox(-1));
+  $("lightbox-next").addEventListener("click", () => stepLightbox(1));
+  $("lightbox-download").addEventListener("click", downloadLightboxImage);
+  lb.addEventListener("close", onLightboxClose);
+  lb.addEventListener("click", (e) => {
+    // Clicks on the backdrop or the empty stage around the picture close the viewer.
+    if (e.target === lb || e.target.classList.contains("lightbox-stage")) lb.close();
+  });
+  lb.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      stepLightbox(-1);
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      stepLightbox(1);
+    }
+  });
+
+  // A file dropped outside a drop zone would otherwise open in the tab and leave the app.
+  window.addEventListener("dragover", (e) => {
+    if (!hasFiles(e.dataTransfer) || e.defaultPrevented) return; // drop zones handle their own
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "none";
+  });
+  window.addEventListener("drop", (e) => {
+    if (hasFiles(e.dataTransfer)) e.preventDefault();
+    for (const zone of document.querySelectorAll(".drop-active")) {
+      zone._dropDepth = 0;
+      zone.classList.remove("drop-active");
+    }
   });
 
   window.addEventListener("offline", () => {
@@ -646,6 +723,18 @@ function teardownSession() {
   for (const t of memberArmed.values()) clearTimeout(t);
   memberArmed.clear();
 
+  // Images and previews belong to the signed-in team, so forget them on sign-out.
+  addImages.length = 0;
+  addBusy = 0;
+  fullImageCache.clear();
+  previewBusy.clear();
+  clearTimeout(addPreviewTimer);
+  addPreview = { url: "", loading: false, result: null };
+  renderAddMedia();
+  renderAddLink();
+  const lb = $("lightbox");
+  if (lb.open) lb.close();
+
   state.posts = new Map();
   state.postsLoaded = false;
   state.postsError = null;
@@ -688,6 +777,40 @@ function normalisePost(id, d) {
     decidedAt: toDate(d.decidedAt),
     createdAt: toDate(d.createdAt),
     createdBy: typeof d.createdBy === "string" ? d.createdBy : "",
+    images: normaliseImages(d.images),
+    linkPreview: normalisePreview(d.linkPreview),
+  };
+}
+
+function isImageDataUrl(v) {
+  return typeof v === "string" && /^data:image\/(jpeg|png|webp|gif);base64,/.test(v);
+}
+
+/* The images array on a post: [{ id, thumb, w, h }], at most 4, bad entries dropped. */
+function normaliseImages(v) {
+  if (!Array.isArray(v)) return [];
+  return v
+    .filter((i) => i && typeof i.id === "string" && i.id && !i.id.includes("/") &&
+      isImageDataUrl(i.thumb))
+    .slice(0, MAX_IMAGES)
+    .map((i) => ({
+      id: i.id,
+      thumb: i.thumb,
+      w: Number(i.w) > 0 ? Number(i.w) : 1,
+      h: Number(i.h) > 0 ? Number(i.h) : 1,
+    }));
+}
+
+function normalisePreview(v) {
+  if (!v || typeof v !== "object" || !isHttpUrl(v.url)) return null;
+  const str = (k) => (typeof v[k] === "string" ? v[k] : "");
+  return {
+    url: v.url,
+    title: str("title"),
+    description: str("description"),
+    image: safeImageUrl(v.image),
+    site: str("site"),
+    fetchedAt: str("fetchedAt"),
   };
 }
 
@@ -879,6 +1002,7 @@ function forgetCardState(id) {
   notesTimers.delete(id);
   clearTimeout(removeArmed.get(id));
   removeArmed.delete(id);
+  previewBusy.delete(id);
 }
 
 function renderEmpty(shownCount) {
@@ -930,6 +1054,20 @@ function createCard(id) {
 
   const text = h("p", "card-text");
 
+  // Attached images, laid out like X
+  const media = h("div", "media-grid");
+  media.hidden = true;
+
+  // Link preview card for the last link in the text
+  const linkSlot = h("div", "link-slot");
+  linkSlot.hidden = true;
+  const linkNote = h("p", "link-note", X_CARD_NOTE);
+  const linkBody = h("div", "link-body");
+  const refreshBtn = makeButton("btn btn--ghost btn--sm link-refresh");
+  const refreshLabel = h("span", null, "Refresh preview");
+  refreshBtn.append(icon("refresh"), refreshLabel);
+  linkSlot.append(linkNote, linkBody, refreshBtn);
+
   // Inline edit area
   const edit = h("div", "card-edit");
   edit.hidden = true;
@@ -943,6 +1081,19 @@ function createCard(id) {
   const editMeta = h("div", "form-meta");
   const editCount = h("span", "counter");
   editMeta.append(editCount);
+  const editMediaTray = h("div", "media-tray");
+  editMediaTray.hidden = true;
+  const editMediaBar = h("div", "media-bar");
+  const editImageBtn = makeButton("btn btn--ghost btn--sm");
+  editImageBtn.append(icon("image"), h("span", null, "Add images"));
+  const editMediaHint = h("span", "media-hint");
+  const editImageInput = h("input");
+  editImageInput.type = "file";
+  editImageInput.accept = IMAGE_TYPES.join(",");
+  editImageInput.multiple = true;
+  editImageInput.hidden = true;
+  editImageInput.tabIndex = -1;
+  editMediaBar.append(editImageBtn, editMediaHint, editImageInput);
   const editDateLabel = h("label", "label", "Planned date");
   editDateLabel.htmlFor = editDateId;
   const editDateRow = h("div", "date-row");
@@ -956,7 +1107,8 @@ function createCard(id) {
   const saveBtn = makeButton("btn btn--primary btn--sm", "Save changes");
   const cancelBtn = makeButton("btn btn--ghost btn--sm", "Cancel");
   editActions.append(saveBtn, cancelBtn);
-  edit.append(editTextLabel, editText, editMeta, editDateLabel, editDateRow, editNote, editActions);
+  edit.append(editTextLabel, editText, editMeta, editMediaTray, editMediaBar, editDateLabel,
+    editDateRow, editNote, editActions);
 
   // Notes
   const notesWrap = h("div", "notes-wrap");
@@ -987,12 +1139,30 @@ function createCard(id) {
   removeBtn.append(icon("trash"), removeLabel);
   actions.append(approveBtn, rejectBtn, spacer, editBtn, removeBtn);
 
-  card.append(head, text, edit, notesWrap, decided, actions);
+  card.append(head, text, media, linkSlot, edit, notesWrap, decided, actions);
 
   card._r = {
     date, pastTag, pill, count, text, edit, editText, editCount, editDate, editDateHint, editNote,
     notes, decided, approveBtn, approveLabel, rejectBtn, rejectLabel, editBtn, removeBtn, removeLabel,
+    media, linkSlot, linkNote, linkBody, refreshBtn, refreshLabel,
+    editMediaTray, editImageBtn, editMediaHint,
   };
+
+  media.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-index]");
+    if (btn) openLightbox(id, Number(btn.dataset.index));
+  });
+  refreshBtn.addEventListener("click", () => refreshPreview(id));
+  editImageBtn.addEventListener("click", () => editImageInput.click());
+  editImageInput.addEventListener("change", () => {
+    const files = [...editImageInput.files];
+    editImageInput.value = "";
+    if (state.drafts.has(id)) addFilesTo(editTarget(id), files);
+  });
+  editText.addEventListener("paste", (e) => {
+    if (state.drafts.has(id)) onPasteImages(e, editTarget(id));
+  });
+  wireDropZone(edit, () => (state.drafts.has(id) ? editTarget(id) : null));
 
   approveBtn.addEventListener("click", () => setStatus(id, "approved"));
   rejectBtn.addEventListener("click", () => setStatus(id, "rejected"));
@@ -1062,7 +1232,10 @@ function patchCard(card, p) {
   r.count.classList.toggle("over", n > X_LIMIT);
   r.count.title = n > X_LIMIT ? "Over the 280 character limit for a single post" : "";
 
-  r.text.textContent = p.text || "(no text)";
+  if (card._textValue !== p.text) {
+    card._textValue = p.text;
+    renderPostText(r.text, p.text);
+  }
   r.text.classList.toggle("card-text--empty", !p.text);
 
   if (document.activeElement !== r.notes && r.notes.value !== p.notes) {
@@ -1089,8 +1262,15 @@ function patchCard(card, p) {
   r.text.hidden = editing;
   r.edit.hidden = !editing;
   r.editBtn.hidden = editing;
-  if (editing) {
-    const dr = state.drafts.get(p.id) || { text: p.text, date: p.postDate };
+  if (!editing) {
+    patchMediaGrid(card, p);
+    patchLinkSlot(card, p);
+  } else {
+    // While editing, the edit area shows the draft images and the saved card view is hidden.
+    r.media.hidden = true;
+    r.linkSlot.hidden = true;
+    card._linkKey = "";
+    const dr = state.drafts.get(p.id) || { text: p.text, date: p.postDate, images: p.images, busy: 0 };
     if (r.editText.value !== dr.text) r.editText.value = dr.text;
     if (r.editDate.value !== dr.date) r.editDate.value = dr.date;
     r.editDateHint.textContent = parseYmd(dr.date) ? fmtDay(dr.date) : "";
@@ -1098,6 +1278,7 @@ function patchCard(card, p) {
     r.editNote.textContent = p.status === "pending" ? "" :
       `This post is ${p.status}. Saving changes will return it to pending for a fresh decision.`;
     updateEditCount(card);
+    renderEditMedia(card, dr);
   }
 
   const armed = removeArmed.has(p.id);
@@ -1168,7 +1349,13 @@ function startEdit(id) {
   if (!p || !card) return;
   disarmRemove(id);
   state.editing.add(id);
-  state.drafts.set(id, { text: p.text, date: p.postDate });
+  state.drafts.set(id, {
+    text: p.text,
+    date: p.postDate,
+    images: p.images.map((i) => ({ ...i })), // saved images, plus new ones as they are added
+    busy: 0,                                   // images still being compressed
+  });
+  card._editMediaKey = "";
   patchCard(card, p);
   const ta = card._r.editText;
   ta.focus();
@@ -1221,24 +1408,65 @@ function saveEdit(id) {
     return;
   }
 
-  const changed = text !== p.text || date !== p.postDate;
-  if (!changed) {
+  const dr = state.drafts.get(id) || { images: p.images, busy: 0 };
+  if (dr.busy > 0) {
+    toast("Wait for the images to finish processing, then save.", "warn");
+    return;
+  }
+
+  const draftImages = dr.images.slice(0, MAX_IMAGES);
+  const keptIds = new Set(draftImages.filter((i) => !i.isNew).map((i) => i.id));
+  const removedIds = p.images.map((i) => i.id).filter((imgId) => !keptIds.has(imgId));
+  const imagesChanged = draftImages.length !== p.images.length ||
+    draftImages.some((img, n) => img.isNew || img.id !== p.images[n].id);
+
+  // Fetch a new preview only when the chosen link differs from the saved preview.
+  const url = chooseLink(text);
+  const savedUrl = p.linkPreview ? p.linkPreview.url : "";
+  const linkChanged = url !== savedUrl;
+
+  const changed = text !== p.text || date !== p.postDate || imagesChanged;
+  if (!changed && !linkChanged) {
     exitEdit(id);
     return;
   }
 
   const wasStatus = p.status;
   const update = { text, postDate: date, updatedAt: fs.serverTimestamp() };
-  if (wasStatus !== "pending") {
+  if (changed && wasStatus !== "pending") {
     update.status = "pending";
     update.decidedBy = null;
     update.decidedAt = null;
   }
 
+  let finalImages = p.images;
+  const newImageDocs = []; // [docRef, staged image]
+  const deleteIds = imagesChanged ? removedIds : [];
+  if (imagesChanged) {
+    finalImages = draftImages.map((img) => {
+      if (!img.isNew) return { id: img.id, thumb: img.thumb, w: img.w, h: img.h };
+      const ref = fs.doc(fs.collection(db, "postImages"));
+      newImageDocs.push([ref, img]);
+      fullImageCache.set(ref.id, Promise.resolve(img.data));
+      return { id: ref.id, thumb: img.thumb, w: img.w, h: img.h };
+    });
+    for (const imgId of deleteIds) fullImageCache.delete(imgId);
+    update.images = finalImages;
+  }
+
+  let fetchAfter = false;
+  if (linkChanged) {
+    const known = url ? previewResults.get(url) : null;
+    update.linkPreview = known && known.preview ? known.preview : null;
+    fetchAfter = !!url && !update.linkPreview;
+  }
+
   // Update the local copy first so the card does not flash the old text.
   p.text = text;
   p.postDate = date;
-  if (wasStatus !== "pending") {
+  p.images = finalImages;
+  if ("linkPreview" in update) p.linkPreview = update.linkPreview;
+  if (changed && wasStatus !== "pending") {
     p.status = "pending";
     p.decidedBy = "";
     p.decidedAt = null;
@@ -1246,8 +1474,17 @@ function saveEdit(id) {
   exitEdit(id);
   renderData();
 
-  safeWrite(() => fs.updateDoc(postRef(id), update));
-  if (wasStatus !== "pending") {
+  // New image documents go in the same batch as the post update, ahead of it, so the post
+  // never points at an image that was not written (a batch is all or nothing).
+  safeWrite(() => {
+    const batch = fs.writeBatch(db);
+    for (const [ref, img] of newImageDocs) batch.set(ref, imageDocData(id, img));
+    for (const imgId of deleteIds) batch.delete(fs.doc(db, "postImages", imgId));
+    batch.update(postRef(id), update);
+    return batch.commit();
+  });
+  if (fetchAfter) savePreviewFor(id, url, false);
+  if (changed && wasStatus !== "pending") {
     toast(`Changes saved. This post was ${wasStatus}, so it is back to pending for a fresh decision.`, "info", 6000);
   }
 }
@@ -1267,8 +1504,19 @@ function onRemoveClick(id) {
     state.editing.delete(id);
     state.drafts.delete(id);
     refreshCard(id);
-    safeWrite(() => fs.deleteDoc(postRef(id))).then((ok) => {
-      if (ok) toast("Post removed.", "success");
+    // Delete the post and all of its full-size image documents together.
+    const p = state.posts.get(id);
+    const imageIds = p ? p.images.map((i) => i.id) : [];
+    safeWrite(() => {
+      const batch = fs.writeBatch(db);
+      for (const imgId of imageIds) batch.delete(fs.doc(db, "postImages", imgId));
+      batch.delete(postRef(id));
+      return batch.commit();
+    }).then((ok) => {
+      if (ok) {
+        for (const imgId of imageIds) fullImageCache.delete(imgId);
+        toast("Post removed.", "success");
+      }
     });
     return;
   }
@@ -1339,7 +1587,17 @@ async function onAddSubmit(e) {
     showAddError(`Posts must be under ${HARD_LIMIT} characters.`, textEl);
     return;
   }
+  if (addBusy > 0) {
+    showAddError("Wait for the images to finish processing, then add the post.");
+    return;
+  }
   hideAddError();
+
+  const newRef = fs.doc(fs.collection(db, "posts"));
+  const staged = addImages.slice(0, MAX_IMAGES);
+  const url = chooseLink(text);
+  const known = url ? previewResults.get(url) : null;
+  const preview = known && known.preview ? known.preview : null;
 
   const data = {
     text,
@@ -1354,13 +1612,33 @@ async function onAddSubmit(e) {
     updatedAt: fs.serverTimestamp(),
     decidedBy: null,
     decidedAt: null,
+    images: [],
   };
+  if (preview) data.linkPreview = preview;
+
+  // Image documents are written in the same batch, ahead of the post that lists them, so the
+  // post never points at a missing image. A batch is all or nothing and works offline too.
+  const pending = safeWrite(() => {
+    const batch = fs.writeBatch(db);
+    for (const img of staged) {
+      const ref = fs.doc(fs.collection(db, "postImages"));
+      batch.set(ref, imageDocData(newRef.id, img));
+      fullImageCache.set(ref.id, Promise.resolve(img.data));
+      data.images.push({ id: ref.id, thumb: img.thumb, w: img.w, h: img.h });
+    }
+    batch.set(newRef, data);
+    return batch.commit();
+  });
 
   // Firestore accepts the write locally straight away, so clear the form now (this also
-  // stops double adds while offline). If the server refuses it, the text is put back.
-  const pending = safeWrite(() => fs.setDoc(fs.doc(fs.collection(db, "posts")), data));
+  // stops double adds while offline). If the server refuses it, the form is put back.
   textEl.value = "";
   dateEl.value = "";
+  addImages.length = 0;
+  renderAddMedia();
+  clearTimeout(addPreviewTimer);
+  addPreview = { url: "", loading: false, result: null };
+  renderAddLink();
   updateAddCounter();
   updateDateHint();
   const d = parseYmd(date);
@@ -1372,13 +1650,811 @@ async function onAddSubmit(e) {
   }
   toast(`Added to the queue for ${fmtDay(date)}.`, "success");
 
+  // The live preview had not finished: fetch it (once) and save it onto the new post.
+  if (url && !preview) savePreviewFor(newRef.id, url, false);
+
   const ok = await pending;
-  if (!ok && state.session && !textEl.value && !dateEl.value) {
+  if (!ok && state.session && !textEl.value && !dateEl.value && !addImages.length && !addBusy) {
     textEl.value = text;
     dateEl.value = date;
+    addImages.push(...staged);
+    renderAddMedia();
+    updateAddPreview();
     updateAddCounter();
     updateDateHint();
     renderCalendar(false);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Images: picking, compressing and staging                            */
+/* ------------------------------------------------------------------ */
+
+/* The full-size image document stored in postImages/{imageId}. */
+function imageDocData(postId, img) {
+  return {
+    postId,
+    data: img.data,
+    w: img.w,
+    h: img.h,
+    createdBy: state.email,
+    createdAt: fs.serverTimestamp(),
+  };
+}
+
+function hasFiles(dt) {
+  return !!dt && !!dt.types && [...dt.types].includes("Files");
+}
+
+function filesFrom(dt) {
+  if (!dt) return [];
+  if (dt.files && dt.files.length) return [...dt.files];
+  const out = [];
+  const items = dt.items || [];
+  for (let i = 0; i < items.length; i++) {
+    if (items[i].kind !== "file") continue;
+    const f = items[i].getAsFile();
+    if (f) out.push(f);
+  }
+  return out;
+}
+
+function isGif(file) {
+  return file.type === "image/gif" || /\.gif$/i.test(file.name || "");
+}
+
+/* A clear reason a file cannot be attached, or "" when it is fine. */
+function imageFileError(file) {
+  const name = `"${truncate(file.name || "This file", 48)}"`;
+  const typeOk = IMAGE_TYPES.includes(file.type) || (!file.type && IMAGE_EXT.test(file.name || ""));
+  if (!typeOk) return `${name} is not a supported image. Use a JPEG, PNG, WebP or GIF.`;
+  if (file.size > MAX_FILE_BYTES) return `${name} is over 20 MB. Pick a smaller image.`;
+  if (file.size === 0) return `${name} is empty.`;
+  return "";
+}
+
+/* WebP when this browser can encode it (smaller files), otherwise JPEG. */
+function pickOutputType() {
+  if (outputType) return outputType;
+  outputType = "image/jpeg";
+  try {
+    const c = document.createElement("canvas");
+    c.width = 1;
+    c.height = 1;
+    if (c.toDataURL("image/webp", 0.8).startsWith("data:image/webp")) outputType = "image/webp";
+  } catch (err) {
+    // keep JPEG
+  }
+  return outputType;
+}
+
+function decodeImage(file) {
+  return new Promise((resolve, reject) => {
+    const src = URL.createObjectURL(file);
+    const img = new Image();
+    img.decoding = "async";
+    img.onload = () => {
+      URL.revokeObjectURL(src);
+      resolve(img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(src);
+      reject(new Error("The image could not be decoded."));
+    };
+    img.src = src;
+  });
+}
+
+/*
+ * Draws the image no bigger than maxEdge on its long side, then steps the quality down (and
+ * if needed the size) until the data URL is shorter than maxChars. Returns { url, w, h } or null.
+ */
+function encodeImage(img, srcW, srcH, maxEdge, maxChars) {
+  const type = pickOutputType();
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  let scale = Math.min(1, maxEdge / Math.max(srcW, srcH));
+  try {
+    for (let round = 0; round < 6; round++) {
+      const width = Math.max(1, Math.round(srcW * scale));
+      const height = Math.max(1, Math.round(srcH * scale));
+      canvas.width = width;
+      canvas.height = height;
+      if (type === "image/jpeg") {
+        // JPEG has no transparency: put see-through parts on white rather than black.
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, width, height);
+      }
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(img, 0, 0, width, height);
+      for (const q of QUALITY_STEPS) {
+        const url = canvas.toDataURL(type, q);
+        if (url.length < maxChars) return { url, w: width, h: height };
+      }
+      scale *= 0.75;
+    }
+    return null;
+  } finally {
+    canvas.width = 0; // free the canvas memory straight away
+    canvas.height = 0;
+  }
+}
+
+async function prepareImage(file) {
+  const img = await decodeImage(file);
+  const srcW = img.naturalWidth;
+  const srcH = img.naturalHeight;
+  if (!srcW || !srcH) throw new Error("The image has no size.");
+  const full = encodeImage(img, srcW, srcH, FULL_EDGE, FULL_MAX_CHARS);
+  const thumb = encodeImage(img, srcW, srcH, THUMB_EDGE, THUMB_MAX_CHARS);
+  if (!full || !thumb) throw new Error("The image could not be made small enough.");
+  keySeq += 1;
+  return { key: `new-${keySeq}`, data: full.url, thumb: thumb.url, w: full.w, h: full.h, isNew: true };
+}
+
+/*
+ * Checks, compresses and stages files for a target (the add form or a card being edited).
+ * Files are processed one at a time to keep memory use low on phones.
+ */
+async function addFilesTo(target, files) {
+  if (!target || !files.length || !state.session) return;
+  const gen = authGen;
+  const room = MAX_IMAGES - target.count() - target.busy();
+  const accepted = [];
+  let overLimit = 0;
+  for (const file of files) {
+    const err = imageFileError(file);
+    if (err) {
+      toast(err, "error");
+      continue;
+    }
+    if (accepted.length >= room) {
+      overLimit += 1;
+      continue;
+    }
+    accepted.push(file);
+  }
+  if (overLimit) {
+    toast(`A post can have up to ${MAX_IMAGES} images, so ${plural(overLimit, "image")} ` +
+      `${overLimit === 1 ? "was" : "were"} left out.`, "warn");
+  }
+  if (!accepted.length) return;
+  if (accepted.some(isGif)) {
+    toast("GIFs are saved as a still image of the first frame, so they will not animate.", "info", 6000);
+  }
+
+  target.setBusy(accepted.length);
+  target.render();
+  for (const file of accepted) {
+    let prepared = null;
+    try {
+      prepared = await prepareImage(file);
+    } catch (err) {
+      console.error("Image could not be prepared", err);
+      if (target.alive(gen)) {
+        toast(`"${truncate(file.name || "image", 48)}" could not be read as an image. ` +
+          "Try saving it as a JPEG or PNG first.", "error");
+      }
+    }
+    if (!target.alive(gen)) return;
+    target.setBusy(-1);
+    if (prepared && target.count() < MAX_IMAGES) target.add(prepared);
+    target.render();
+  }
+}
+
+/* Staging target for the add form. */
+const addTarget = {
+  count: () => addImages.length,
+  busy: () => addBusy,
+  setBusy(n) {
+    addBusy = Math.max(0, addBusy + n);
+  },
+  alive: (gen) => gen === authGen && state.session,
+  add(img) {
+    addImages.push(img);
+    hideAddError();
+  },
+  render() {
+    renderAddMedia();
+  },
+};
+
+/* Staging target for a card in edit mode (its draft holds the images until Save). */
+function editTarget(id) {
+  const draft = state.drafts.get(id);
+  return {
+    count: () => draft.images.length,
+    busy: () => draft.busy,
+    setBusy(n) {
+      draft.busy = Math.max(0, draft.busy + n);
+    },
+    alive: (gen) => gen === authGen && state.drafts.get(id) === draft,
+    add(img) {
+      draft.images.push(img);
+    },
+    render() {
+      const card = cardEls.get(id);
+      if (card && state.drafts.get(id) === draft) renderEditMedia(card, draft);
+    },
+  };
+}
+
+/* Pasting images into a post text box attaches them. Text pastes are left alone. */
+function onPasteImages(e, target) {
+  const dt = e.clipboardData;
+  const files = filesFrom(dt);
+  if (!files.length) return;
+  // Office apps put a picture of copied text on the clipboard too: plain text wins.
+  if (dt.getData && dt.getData("text/plain")) return;
+  e.preventDefault();
+  addFilesTo(target, files);
+}
+
+function wireDropZone(el, getTarget) {
+  el._dropDepth = 0;
+  const off = () => {
+    el._dropDepth = 0;
+    el.classList.remove("drop-active");
+  };
+  el.addEventListener("dragenter", (e) => {
+    if (!hasFiles(e.dataTransfer) || !getTarget()) return;
+    e.preventDefault();
+    el._dropDepth += 1;
+    el.classList.add("drop-active");
+  });
+  el.addEventListener("dragover", (e) => {
+    if (!hasFiles(e.dataTransfer) || !getTarget()) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  });
+  el.addEventListener("dragleave", (e) => {
+    if (e.relatedTarget && !el.contains(e.relatedTarget)) {
+      off();
+      return;
+    }
+    el._dropDepth = Math.max(0, el._dropDepth - 1);
+    if (el._dropDepth === 0) off();
+  });
+  el.addEventListener("drop", (e) => {
+    if (!hasFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    off();
+    const target = getTarget();
+    if (target) addFilesTo(target, filesFrom(e.dataTransfer));
+  });
+}
+
+function mediaHint(count, busy) {
+  if (busy > 0) return `Processing ${plural(busy, "image")}...`;
+  if (count === 0) return `Up to ${MAX_IMAGES} images. You can also drop or paste them.`;
+  if (count >= MAX_IMAGES) return `${MAX_IMAGES} of ${MAX_IMAGES} images. Remove one to add another.`;
+  return `${count} of ${MAX_IMAGES} images`;
+}
+
+/* Small square previews of staged images, each with a remove button. */
+function renderTray(tray, images, busy, onRemove) {
+  const items = images.map((img, n) => {
+    const item = h("div", "tray-item");
+    const pic = h("img", "tray-img");
+    pic.src = img.thumb;
+    pic.alt = `Image ${n + 1}`;
+    pic.decoding = "async";
+    const rm = makeButton("tray-remove");
+    rm.append(icon("cross"));
+    rm.setAttribute("aria-label", `Remove image ${n + 1}`);
+    rm.title = "Remove image";
+    rm.addEventListener("click", () => onRemove(img));
+    item.append(pic, rm);
+    return item;
+  });
+  for (let n = 0; n < busy; n++) {
+    const item = h("div", "tray-item tray-item--busy");
+    item.append(h("span", "spinner spinner--sm"), h("span", "sr-only", "Processing image"));
+    items.push(item);
+  }
+  tray.replaceChildren(...items);
+  tray.hidden = items.length === 0;
+}
+
+function imageKey(img) {
+  return img.id || img.key;
+}
+
+function renderAddMedia() {
+  renderTray($("add-media"), addImages, addBusy, (img) => {
+    const n = addImages.indexOf(img);
+    if (n >= 0) addImages.splice(n, 1);
+    renderAddMedia();
+    $("add-image-btn").focus();
+  });
+  $("add-media-hint").textContent = mediaHint(addImages.length, addBusy);
+  $("add-image-btn").disabled = addImages.length + addBusy >= MAX_IMAGES;
+  renderAddLink(); // the "X will not show this link card" note depends on images
+}
+
+function renderEditMedia(card, dr) {
+  const r = card._r;
+  const key = dr.images.map(imageKey).join(",") + "|" + dr.busy;
+  if (card._editMediaKey !== key) {
+    card._editMediaKey = key;
+    renderTray(r.editMediaTray, dr.images, dr.busy, (img) => {
+      // Removal only changes the draft. The image document is deleted when the edit is saved.
+      const cur = state.drafts.get(card.dataset.id);
+      if (!cur) return;
+      cur.images = cur.images.filter((i) => imageKey(i) !== imageKey(img));
+      renderEditMedia(card, cur);
+      r.editImageBtn.focus();
+    });
+  }
+  r.editMediaHint.textContent = mediaHint(dr.images.length, dr.busy);
+  r.editImageBtn.disabled = dr.images.length + dr.busy >= MAX_IMAGES;
+}
+
+/* Thumbnail grid on a card: 1 wide, 2 side by side, 3 as one tall plus two, 4 as 2 by 2. */
+function patchMediaGrid(card, p) {
+  const grid = card._r.media;
+  const n = p.images.length;
+  grid.hidden = n === 0;
+  const key = p.images.map((i) => i.id).join(",");
+  if (card._mediaKey === key) return;
+  card._mediaKey = key;
+  grid.dataset.count = String(n);
+  grid.style.aspectRatio = "";
+  if (n === 1) {
+    const ratio = p.images[0].w / p.images[0].h;
+    grid.style.aspectRatio = String(Math.min(2, Math.max(0.75, ratio)));
+  }
+  grid.replaceChildren(...p.images.map((img, i) => {
+    const btn = makeButton("media-item");
+    btn.dataset.index = String(i);
+    btn.setAttribute("aria-label", n > 1 ? `Open image ${i + 1} of ${n}` : "Open image");
+    const pic = h("img");
+    pic.src = img.thumb;
+    pic.alt = "";
+    pic.loading = "lazy";
+    pic.decoding = "async";
+    btn.append(pic);
+    return btn;
+  }));
+}
+
+/* ------------------------------------------------------------------ */
+/* Links in post text                                                  */
+/* ------------------------------------------------------------------ */
+
+const URL_PATTERN = /\bhttps?:\/\/[^\s<>"'`]+/gi;
+const LINK_PAIRS = { ")": "(", "]": "[", "}": "{" };
+
+function isHttpUrl(v) {
+  if (typeof v !== "string" || v.length > 2048) return false;
+  try {
+    const u = new URL(v);
+    return (u.protocol === "http:" || u.protocol === "https:") && u.hostname.includes(".");
+  } catch (err) {
+    return false;
+  }
+}
+
+/* Only https images are shown (the app is served over https); http ones are upgraded. */
+function safeImageUrl(v) {
+  if (typeof v !== "string" || !v || v.length > 2048) return "";
+  try {
+    const u = new URL(v);
+    if (u.protocol === "http:") u.protocol = "https:";
+    return u.protocol === "https:" ? u.href : "";
+  } catch (err) {
+    return "";
+  }
+}
+
+function hostOf(url) {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch (err) {
+    return "";
+  }
+}
+
+/* Drops punctuation that ends a sentence rather than the link, and unbalanced closing brackets. */
+function cleanLink(raw) {
+  let s = raw;
+  for (;;) {
+    const last = s.slice(-1);
+    if (/[.,;:!?'"*_…]/.test(last)) {
+      s = s.slice(0, -1);
+      continue;
+    }
+    const open = LINK_PAIRS[last];
+    if (open && s.split(open).length < s.split(last).length) {
+      s = s.slice(0, -1);
+      continue;
+    }
+    return s;
+  }
+}
+
+/* Every http or https link in the text, in order: [{ url, index }]. */
+function findLinks(text) {
+  const out = [];
+  if (!text) return out;
+  const re = new RegExp(URL_PATTERN.source, "gi");
+  let m;
+  while ((m = re.exec(text))) {
+    const url = cleanLink(m[0]);
+    if (isHttpUrl(url)) out.push({ url, index: m.index });
+  }
+  return out;
+}
+
+/* X shows a card for the last link in a post. */
+function chooseLink(text) {
+  const links = findLinks(text);
+  return links.length ? links[links.length - 1].url : "";
+}
+
+/* Post text with its links made clickable. Built from text nodes, never innerHTML. */
+function renderPostText(el, text) {
+  if (!text) {
+    el.textContent = "(no text)";
+    return;
+  }
+  const parts = [];
+  let pos = 0;
+  for (const { url, index } of findLinks(text)) {
+    if (index > pos) parts.push(document.createTextNode(text.slice(pos, index)));
+    const a = h("a", "card-link", url);
+    a.href = url;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    parts.push(a);
+    pos = index + url.length;
+  }
+  if (pos < text.length) parts.push(document.createTextNode(text.slice(pos)));
+  el.replaceChildren(...parts);
+}
+
+/* ------------------------------------------------------------------ */
+/* Link previews (Microlink)                                           */
+/* ------------------------------------------------------------------ */
+
+function toPreview(url, d) {
+  const str = (v, max) => (typeof v === "string" ? truncate(v.replace(/\s+/g, " ").trim(), max) : "");
+  const image = safeImageUrl(d.image && d.image.url) || safeImageUrl(d.logo && d.logo.url);
+  const pageUrl = typeof d.url === "string" && isHttpUrl(d.url) ? d.url : url;
+  return {
+    url,
+    title: str(d.title, 200),
+    description: str(d.description, 300),
+    image,
+    site: str(d.publisher, 80) || hostOf(pageUrl),
+    fetchedAt: new Date().toISOString(),
+  };
+}
+
+/*
+ * Resolves to { preview, reason }. preview is null when the lookup failed for a reason that may
+ * pass (offline, daily limit reached); reason is "", "fail", "limit" or "network". Never rejects.
+ */
+async function fetchMicrolink(url) {
+  const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), PREVIEW_TIMEOUT_MS) : null;
+  try {
+    const resp = await fetch(MICROLINK_API + encodeURIComponent(url), {
+      signal: ctrl ? ctrl.signal : undefined,
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+    });
+    let body = null;
+    try {
+      body = await resp.json();
+    } catch (err) {
+      body = null;
+    }
+    if (resp.status === 429 || (body && body.code === "ERATE")) return { preview: null, reason: "limit" };
+    if (resp.ok && body && body.status === "success" && body.data) {
+      return { preview: toPreview(url, body.data), reason: "" };
+    }
+    // Microlink answered but could not read the page: save an empty preview so it is not retried.
+    if (resp.status >= 400 && resp.status < 500 && body) return { preview: toPreview(url, {}), reason: "fail" };
+    return { preview: null, reason: "network" };
+  } catch (err) {
+    console.warn("Link preview lookup failed", err);
+    return { preview: null, reason: "network" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/* One lookup per link per session, unless forced by Refresh preview. */
+function getLinkPreview(url, force) {
+  if (!force && previewCache.has(url)) return previewCache.get(url);
+  const pr = fetchMicrolink(url).then((res) => {
+    previewResults.set(url, res);
+    return res;
+  });
+  previewCache.set(url, pr);
+  return pr;
+}
+
+function noteLimit(force) {
+  if (limitToastShown && !force) return;
+  limitToastShown = true;
+  toast("Link previews have reached the free daily limit (about 50 lookups a day). " +
+    "Use Refresh preview on the card later.", "warn");
+}
+
+function linkCardBody(site, title, desc, fullUrl) {
+  const body = h("span", "link-card-body");
+  if (site) body.append(h("span", "link-card-site", site));
+  if (title) body.append(h("span", "link-card-title", title));
+  if (desc) body.append(h("span", "link-card-desc", desc));
+  if (fullUrl) body.append(h("span", "link-card-url", fullUrl));
+  return body;
+}
+
+/*
+ * An X style link card. Large layout (image at 1.91:1) when there is a title and an image,
+ * compact row when there is no image, and domain plus full URL when there is no title.
+ */
+function buildLinkCard(url, preview, loading) {
+  const a = h("a", "link-card");
+  a.href = url;
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  const domain = hostOf(url);
+  const hasTitle = !!(preview && preview.title);
+
+  if (!loading && hasTitle && preview.image) {
+    const box = h("span", "link-card-media");
+    const img = h("img");
+    img.alt = "";
+    img.loading = "lazy";
+    img.decoding = "async";
+    img.referrerPolicy = "no-referrer";
+    img.addEventListener("error", () => {
+      a.replaceWith(buildLinkCard(url, { ...preview, image: "" }, false));
+    }, { once: true });
+    img.src = preview.image;
+    box.append(img);
+    a.append(box, linkCardBody(preview.site || domain, preview.title, preview.description, ""));
+    return a;
+  }
+
+  a.classList.add("link-card--compact");
+  const thumb = h("span", "link-card-thumb");
+  thumb.append(icon("link"));
+  if (loading) {
+    a.classList.add("link-card--loading");
+    a.setAttribute("aria-busy", "true");
+    a.append(thumb, linkCardBody(domain, "", "Loading link preview...", ""));
+  } else if (hasTitle) {
+    a.append(thumb, linkCardBody(preview.site || domain, preview.title, preview.description, ""));
+  } else {
+    a.append(thumb, linkCardBody(domain, "", "", url));
+  }
+  return a;
+}
+
+/* The link card on a post card. Redrawn only when what it shows changes. */
+function patchLinkSlot(card, p) {
+  const r = card._r;
+  const url = chooseLink(p.text);
+  const busy = previewBusy.has(p.id);
+  const saved = p.linkPreview && p.linkPreview.url === url ? p.linkPreview : null;
+  r.linkSlot.hidden = !url;
+  const key = JSON.stringify([url, saved, p.images.length > 0, busy]);
+  if (card._linkKey === key) return;
+  card._linkKey = key;
+  if (!url) {
+    r.linkBody.replaceChildren();
+    return;
+  }
+  r.linkNote.hidden = p.images.length === 0;
+  r.linkBody.replaceChildren(buildLinkCard(url, saved, busy && !saved));
+  r.refreshBtn.disabled = busy;
+  r.refreshLabel.textContent = busy ? "Fetching preview..." : "Refresh preview";
+}
+
+/* Looks up a preview (from the session cache unless forced) and saves it on the post. */
+async function savePreviewFor(id, url, force) {
+  const gen = authGen;
+  previewBusy.add(id);
+  refreshCard(id);
+  const res = await getLinkPreview(url, force);
+  if (gen !== authGen || !state.session) return;
+  previewBusy.delete(id);
+  const p = state.posts.get(id);
+  if (p && chooseLink(p.text) === url) {
+    if (res.reason === "limit") {
+      noteLimit(force);
+    } else if (force && !res.preview) {
+      toast("Could not fetch the link preview. Check your connection and try again.", "error");
+    } else if (force && !res.preview.title) {
+      toast("No preview details were found for this link, so it shows as a plain link.", "info");
+    }
+    if (res.preview) {
+      p.linkPreview = res.preview;
+      safeWrite(() => fs.updateDoc(postRef(id), {
+        linkPreview: res.preview,
+        updatedAt: fs.serverTimestamp(),
+      }));
+    }
+  }
+  refreshCard(id);
+}
+
+function refreshPreview(id) {
+  const p = state.posts.get(id);
+  if (!p || previewBusy.has(id)) return;
+  const url = chooseLink(p.text);
+  if (url) savePreviewFor(id, url, true);
+}
+
+function scheduleAddPreview() {
+  clearTimeout(addPreviewTimer);
+  addPreviewTimer = setTimeout(updateAddPreview, PREVIEW_DEBOUNCE_MS);
+}
+
+/* Live preview in the add form for the last link typed. */
+function updateAddPreview() {
+  clearTimeout(addPreviewTimer);
+  const url = state.session ? chooseLink($("post-text").value) : "";
+  if (url === addPreview.url) return;
+  const known = url ? previewResults.get(url) : null;
+  addPreview = { url, loading: !!url && !known, result: known || null };
+  renderAddLink();
+  if (!addPreview.loading) return;
+  getLinkPreview(url, false).then((res) => {
+    if (addPreview.url !== url) return;
+    addPreview = { url, loading: false, result: res };
+    if (res.reason === "limit") noteLimit(false);
+    renderAddLink();
+  });
+}
+
+function renderAddLink() {
+  const slot = $("add-link");
+  if (!addPreview.url) {
+    slot.hidden = true;
+    slot.replaceChildren();
+    return;
+  }
+  slot.hidden = false;
+  const kids = [];
+  if (addImages.length) kids.push(h("p", "link-note", X_CARD_NOTE));
+  kids.push(buildLinkCard(addPreview.url, addPreview.result && addPreview.result.preview, addPreview.loading));
+  slot.replaceChildren(...kids);
+}
+
+/* ------------------------------------------------------------------ */
+/* Image viewer (lightbox)                                             */
+/* ------------------------------------------------------------------ */
+
+/* Full-size image data URL for a postImages id. One read per image per session. */
+function loadFullImage(id) {
+  if (fullImageCache.has(id)) return fullImageCache.get(id);
+  const pr = fs.getDoc(fs.doc(db, "postImages", id)).then((snap) => {
+    const d = snap.exists() ? snap.data() : null;
+    if (!d || !isImageDataUrl(d.data)) throw new Error("The full image was not found.");
+    return d.data;
+  });
+  fullImageCache.set(id, pr);
+  pr.catch(() => {
+    if (fullImageCache.get(id) === pr) fullImageCache.delete(id); // allow a retry later
+  });
+  return pr;
+}
+
+function openLightbox(postId, index) {
+  const p = state.posts.get(postId);
+  if (!p || !p.images.length) return;
+  lightbox.images = p.images.slice();
+  lightbox.postDate = p.postDate;
+  lightbox.index = Math.min(Math.max(0, index || 0), lightbox.images.length - 1);
+  lightbox.opener = document.activeElement;
+  const dlg = $("lightbox");
+  if (typeof dlg.showModal === "function") {
+    if (!dlg.open) dlg.showModal();
+  } else {
+    dlg.setAttribute("open", "");
+  }
+  showLightboxImage();
+  $("lightbox-close").focus();
+}
+
+function setLightboxStatus(text) {
+  const el = $("lightbox-status");
+  el.textContent = text;
+  el.hidden = !text;
+}
+
+/* Shows the thumbnail blurred at once, then swaps in the full image when it arrives. */
+function showLightboxImage() {
+  const item = lightbox.images[lightbox.index];
+  if (!item) return;
+  const n = lightbox.images.length;
+  lightbox.token += 1;
+  const token = lightbox.token;
+  const img = $("lightbox-img");
+  $("lightbox-count").textContent = n > 1 ? `Image ${lightbox.index + 1} of ${n}` : "Image";
+  $("lightbox-prev").hidden = n < 2;
+  $("lightbox-next").hidden = n < 2;
+  img.alt = n > 1 ? `Image ${lightbox.index + 1} of ${n} attached to this post` : "Image attached to this post";
+  img.classList.add("lightbox-img--loading");
+  img.src = item.thumb;
+  setLightboxStatus("Loading full image...");
+  loadFullImage(item.id).then((data) => {
+    if (token !== lightbox.token) return;
+    img.src = data;
+    img.classList.remove("lightbox-img--loading");
+    setLightboxStatus("");
+  }, (err) => {
+    if (token !== lightbox.token) return;
+    console.error("Full image could not be loaded", err);
+    img.classList.remove("lightbox-img--loading");
+    setLightboxStatus("The full image could not be loaded. Showing the small preview.");
+  });
+}
+
+function stepLightbox(delta) {
+  const n = lightbox.images.length;
+  if (n < 2 || !$("lightbox").open) return;
+  lightbox.index = (lightbox.index + delta + n) % n;
+  showLightboxImage();
+}
+
+function onLightboxClose() {
+  lightbox.token += 1; // ignore any load still in flight
+  lightbox.images = [];
+  const img = $("lightbox-img");
+  img.removeAttribute("src");
+  img.classList.remove("lightbox-img--loading");
+  setLightboxStatus("");
+  const opener = lightbox.opener;
+  lightbox.opener = null;
+  if (opener && opener.isConnected && typeof opener.focus === "function") {
+    opener.focus({ preventScroll: true });
+  }
+}
+
+function dataUrlToBlob(dataUrl) {
+  const comma = dataUrl.indexOf(",");
+  const mime = dataUrl.slice(5, dataUrl.indexOf(";"));
+  const bin = atob(dataUrl.slice(comma + 1));
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type: mime });
+}
+
+/* Saves the full image to the device, ready to upload to X. */
+async function downloadLightboxImage() {
+  const item = lightbox.images[lightbox.index];
+  if (!item) return;
+  const index = lightbox.index;
+  const btn = $("lightbox-download");
+  btn.disabled = true;
+  try {
+    const data = await loadFullImage(item.id);
+    const blob = dataUrlToBlob(data);
+    const ext = { "image/webp": "webp", "image/png": "png", "image/gif": "gif" }[blob.type] || "jpg";
+    const href = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = href;
+    a.download = `x-post-${lightbox.postDate || "image"}-${index + 1}.${ext}`;
+    a.hidden = true;
+    // Inside the dialog, because the rest of the page is inert while the viewer is open.
+    $("lightbox").append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(href), 60000);
+  } catch (err) {
+    console.error("Download failed", err);
+    toast("Could not download this image. Check your connection and try again.", "error");
+  } finally {
+    btn.disabled = false;
   }
 }
 
