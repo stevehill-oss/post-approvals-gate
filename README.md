@@ -14,7 +14,7 @@ Live address once published: https://stevehill-oss.github.io/post-approvals-gate
 - `index.html`: the page.
 - `styles.css`: all styling (dark and light themes follow the device setting).
 - `app.js`: the app itself.
-- `firebase-config.js`: your Firebase project settings and the admin email list.
+- `firebase-config.js`: your Firebase project settings.
 - `firestore.rules`: the database security rules.
 
 ## 1. Create the Firebase project
@@ -27,25 +27,17 @@ Live address once published: https://stevehill-oss.github.io/post-approvals-gate
 
 ## 2. Fill in firebase-config.js
 
-Replace every `PASTE` value with the values from step 1.4, and put the admin email address
-(lowercase) in `ADMIN_EMAILS`:
+Put the `firebaseConfig` values from step 1.4 into `firebase-config.js`. These values are safe
+to publish: the data is protected by sign-in and the security rules.
 
-```js
-export const firebaseConfig = { apiKey: "...", authDomain: "your-project.firebaseapp.com", projectId: "your-project", storageBucket: "your-project.appspot.com", messagingSenderId: "...", appId: "..." };
-export const ADMIN_EMAILS = ["admin@company.com"];
-```
+## 3. Publish the security rules and create the first admin
 
-Until every `PASTE` value is replaced, the app shows a setup message instead of loading. These
-values are safe to publish: the data is protected by sign-in and the security rules.
+1. In the Firebase console, go to Firestore Database > Rules, paste the whole of
+   `firestore.rules` over the existing rules and click **Publish**.
+2. Firestore Database > Data > Start collection `members`. Document ID: the admin's Google
+   email in lowercase. Fields: `email` (string, same address) and `role` (string, `admin`).
 
-## 3. Publish the security rules
-
-1. Open `firestore.rules` and replace `ADMIN_EMAIL_PLACEHOLDER` with the same admin email
-   (lowercase). For more than one admin: `['first@company.com', 'second@company.com']`.
-2. In the Firebase console, go to Firestore Database > Rules.
-3. Paste the whole file over the existing rules and click **Publish**.
-
-Keep the admin list in `firestore.rules` and `firebase-config.js` the same.
+No email address is stored in the code. Further members are added from the Team panel.
 
 ## 4. Allow the GitHub Pages address to sign in
 

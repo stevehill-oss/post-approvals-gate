@@ -1,9 +1,9 @@
 rules_version = '2';
 
 // Security rules for Post Approvals Gate.
-// Before publishing, replace ADMIN_EMAIL_PLACEHOLDER with the admin email address(es), in
-// lowercase, matching ADMIN_EMAILS in firebase-config.js. For several admins use
-// ['first@company.com', 'second@company.com'].
+// Access is controlled by documents in the members collection, keyed by lowercase email.
+// A member document with role "admin" can add and remove members. The first admin document
+// is created by hand in the Firebase console, so no email address lives in this code.
 
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -18,13 +18,16 @@ service cloud.firestore {
       return request.auth.token.email.lower();
     }
 
-    function isAdmin() {
-      return isSignedIn() && userEmail() in ['ADMIN_EMAIL_PLACEHOLDER'];
+    function memberPath() {
+      return /databases/$(database)/documents/members/$(userEmail());
     }
 
     function isMember() {
-      return isSignedIn()
-        && (isAdmin() || exists(/databases/$(database)/documents/members/$(userEmail())));
+      return isSignedIn() && exists(memberPath());
+    }
+
+    function isAdmin() {
+      return isMember() && get(memberPath()).data.get('role', '') == 'admin';
     }
 
     function isValidPost(data) {

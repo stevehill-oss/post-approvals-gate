@@ -1,14 +1,17 @@
 // Firebase settings for Post Approvals Gate.
 //
-// Replace every PASTE value with the settings of your Firebase web app.
-// Find them in the Firebase console: Project settings > General > Your apps > SDK setup and
-// configuration > Config. These values are safe to publish: access to the data is controlled by
-// Google sign-in and by the rules in firestore.rules.
-//
-// Until every PASTE value is replaced, the app shows a setup message instead of loading.
+// These values are safe to publish: they only identify the project. Access to the data is
+// controlled by Google sign-in and by the security rules in firestore.rules.
 
-export const firebaseConfig = { apiKey: "PASTE", authDomain: "PASTE", projectId: "PASTE", storageBucket: "PASTE", messagingSenderId: "PASTE", appId: "PASTE" };
+export const firebaseConfig = {
+  apiKey: "AIzaSyCfUdqt1MWpW34f4qeZR4jdyfHmGSHv2Dk",
+  authDomain: "post-approvals-gate.firebaseapp.com",
+  projectId: "post-approvals-gate",
+  storageBucket: "post-approvals-gate.firebasestorage.app",
+  messagingSenderId: "867233462748",
+  appId: "1:867233462748:web:c022d3a94b2a0f9c0ab719",
+};
 
-// Admins can add and remove team members. Use lowercase email addresses, for example
-// ["name@company.com"]. Keep this list the same as the admin list in firestore.rules.
-export const ADMIN_EMAILS = ["PASTE_ADMIN_EMAIL"];
+// Admins are no longer listed here. A person is an admin when their document in the
+// members collection has role "admin" (set in the Firebase console). Leave this empty.
+export const ADMIN_EMAILS = [];

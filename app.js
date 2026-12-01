@@ -554,6 +554,8 @@ async function checkAccess(gen) {
     try {
       const snap = await fs.getDoc(fs.doc(db, "members", email));
       member = snap.exists();
+      // Admins are marked on their own member document (role: "admin"), set in the console.
+      if (member && snap.data() && snap.data().role === "admin") state.isAdmin = true;
     } catch (err) {
       if (gen !== authGen) return;
       if (err && err.code === "permission-denied") {
