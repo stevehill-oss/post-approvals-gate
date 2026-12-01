@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Post Approvals Gate</title>
+  <meta name="description" content="Team queue for planning X posts by date and approving or rejecting them with feedback.">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#0b0e16" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f4f1ec" media="(prefers-color-scheme: light)">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23F26B21'/%3E%3Cpath d='M9 16.5l4.5 4.5L23 11.5' fill='none' stroke='%23111111' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap">
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body data-view="boot">
+  <div class="bg" aria-hidden="true">
+    <span class="blob blob--1"></span>
+    <span class="blob blob--2"></span>
+    <span class="blob blob--3"></span>
+  </div>
+
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <div class="header-wrap">
+    <header class="site-header glass" id="site-header">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M6 12.5l4 4L18 8"/></svg>
+        </span>
+        <span class="brand-name">Post Approvals Gate</span>
+      </div>
+      <div class="header-actions">
+        <span id="save-status" class="save-status" data-state="idle" role="status" aria-live="polite">
+          <span class="save-dot" aria-hidden="true"></span>
+          <span id="save-status-text" class="save-text"></span>
+        </span>
+        <button id="team-btn" class="btn btn--ghost btn--sm" type="button" hidden>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20c.6-3.4 3.2-5.5 6.5-5.5s5.9 2.1 6.5 5.5M16 4.3a3.5 3.5 0 0 1 0 6.4M18.5 14.8c1.7.8 2.8 2.6 3 5.2"/></svg>
+          <span class="btn-label">Team</span>
+        </button>
+        <div id="user-chip" class="user-chip" hidden>
+          <span id="user-avatar" class="avatar" aria-hidden="true"></span>
+          <span id="user-name" class="user-name"></span>
+        </div>
+        <button id="signout-btn" class="btn btn--ghost btn--sm" type="button" hidden>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4M6 12h10"/></svg>
+          <span class="btn-label">Sign out</span>
+        </button>
+      </div>
+    </header>
+  </div>
+
+  <main id="main" class="app-shell" tabindex="-1">
+
+    <!-- Starting up -->
+    <section id="view-boot" class="center-view">
+      <div class="glass center-card center-card--small">
+        <span class="spinner" aria-hidden="true"></span>
+        <p id="boot-text" class="boot-text">Loading...</p>
+      </div>
+    </section>
+
+    <!-- Config not filled in yet -->
+    <section id="view-setup" class="center-view" hidden>
+      <div class="glass center-card">
+        <span class="brand-mark brand-mark--lg" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M6 12.5l4 4L18 8"/></svg>
+        </span>
+        <h1 class="center-title">Almost ready</h1>
+        <p class="center-lead">Post Approvals Gate is not connected to Firebase yet.</p>
+        <p id="setup-detail" class="notice notice--error" hidden></p>
+        <ol class="setup-steps">
+          <li>Open <code>firebase-config.js</code>.</li>
+          <li>Replace each <code>PASTE</code> value with your Firebase web app settings and add the admin email.</li>
+          <li>Put the same admin email into <code>firestore.rules</code> and publish the rules.</li>
+          <li>Reload this page.</li>
+        </ol>
+        <p class="center-foot">Full steps are in <code>README.md</code>.</p>
+      </div>
+    </section>
+
+    <!-- Could not start -->
+    <section id="view-error" class="center-view" hidden>
+      <div class="glass center-card">
+        <h1 class="center-title">Something went wrong</h1>
+        <p id="error-text" class="center-lead"></p>
+        <button id="reload-btn" class="btn btn--primary btn--block" type="button">Reload</button>
+      </div>
+    </section>
+
+    <!-- Signed out -->
+    <section id="view-signin" class="center-view" hidden>
+      <div class="glass center-card">
+        <span class="brand-mark brand-mark--lg" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M6 12.5l4 4L18 8"/></svg>
+        </span>
+        <h1 class="center-title">Post Approvals Gate</h1>
+        <p class="center-lead">Queue X posts, plan their dates and get them approved in one place.</p>
+        <button id="signin-btn" class="btn btn--google btn--block" type="button">
+          <svg class="google-g" viewBox="0 0 48 48" aria-hidden="true">
+            <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
+            <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
+            <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
+            <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
+          </svg>
+          <span>Sign in with Google</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- Signed in but not on the team -->
+    <section id="view-noaccess" class="center-view" hidden>
+      <div class="glass center-card">
+        <h1 class="center-title">No access yet</h1>
+        <p id="noaccess-text" class="center-lead">You are signed in as <strong id="noaccess-email"></strong> but do not have access yet. Ask the admin to add your email.</p>
+        <p id="noaccess-error" class="notice notice--warn" hidden>We could not check your access. You may be offline. Check your connection and try again.</p>
+        <div class="center-actions">
+          <button id="noaccess-retry" class="btn btn--primary" type="button" hidden>Try again</button>
+          <button id="noaccess-signout" class="btn btn--ghost" type="button">Sign out</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main app -->
+    <section id="view-app" hidden>
+      <div class="layout">
+        <aside class="side">
+          <section class="panel glass" aria-labelledby="add-title">
+            <form id="add-form" class="add-form" novalidate>
+              <h2 id="add-title" class="panel-title">New post</h2>
+              <div class="field-group">
+                <label for="post-text" class="label">Post text</label>
+                <textarea id="post-text" class="field" rows="5" placeholder="Write the post as it should appear on X"></textarea>
+                <div class="form-meta">
+                  <span id="post-limit-hint" class="limit-hint" hidden>Over the 280 character limit for a single post.</span>
+                  <span id="post-count" class="counter">0 / 280</span>
+                </div>
+              </div>
+              <div class="field-group">
+                <label for="post-date" class="label">Planned date</label>
+                <div class="date-row">
+                  <input id="post-date" class="field field--date" type="date" required>
+                  <span id="post-date-hint" class="date-hint"></span>
+                </div>
+              </div>
+              <p id="add-error" class="form-error" role="alert" hidden></p>
+              <button id="add-btn" class="btn btn--primary btn--block" type="submit">Add to queue</button>
+            </form>
+          </section>
+
+          <section class="panel glass calendar" aria-labelledby="cal-title">
+            <div class="cal-head">
+              <h2 id="cal-title" class="panel-title" aria-live="polite"></h2>
+              <div class="cal-nav">
+                <button id="cal-prev" class="btn btn--icon" type="button" aria-label="Previous month">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>
+                </button>
+                <button id="cal-today" class="btn btn--ghost btn--sm" type="button">Today</button>
+                <button id="cal-next" class="btn btn--icon" type="button" aria-label="Next month">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+                </button>
+              </div>
+            </div>
+            <div class="cal-weekdays" aria-hidden="true">
+              <span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span><span>Sun</span>
+            </div>
+            <div id="cal-grid" class="cal-grid"></div>
+            <div class="cal-legend" aria-hidden="true">
+              <span><i class="dot dot--pending"></i>Pending</span>
+              <span><i class="dot dot--approved"></i>Approved</span>
+              <span><i class="dot dot--rejected"></i>Rejected</span>
+            </div>
+            <p class="cal-tip">Pick a day number to plan a post for that date.</p>
+          </section>
+        </aside>
+
+        <section class="content" aria-labelledby="queue-title">
+          <h2 id="queue-title" class="sr-only">Post queue</h2>
+          <div class="toolbar glass">
+            <div class="tabs" role="group" aria-label="Filter posts by status">
+              <button class="tab" type="button" data-filter="all" aria-pressed="true">
+                <span class="tab-label">All</span><span class="tab-count" data-count="all">0</span>
+              </button>
+              <button class="tab" type="button" data-filter="pending" aria-pressed="false">
+                <span class="tab-label">Pending</span><span class="tab-count" data-count="pending">0</span>
+              </button>
+              <button class="tab" type="button" data-filter="approved" aria-pressed="false">
+                <span class="tab-label">Approved</span><span class="tab-count" data-count="approved">0</span>
+              </button>
+              <button class="tab" type="button" data-filter="rejected" aria-pressed="false">
+                <span class="tab-label">Rejected</span><span class="tab-count" data-count="rejected">0</span>
+              </button>
+            </div>
+            <label class="switch-label" for="hide-past">
+              <input id="hide-past" class="switch" type="checkbox">
+              <span>Hide past dates</span>
+            </label>
+          </div>
+
+          <div id="list-skeleton" class="skeleton-list" aria-hidden="true">
+            <div class="skeleton-card glass">
+              <div class="sk-line sk-line--sm"></div>
+              <div class="sk-line"></div>
+              <div class="sk-line sk-line--md"></div>
+            </div>
+            <div class="skeleton-card glass">
+              <div class="sk-line sk-line--sm"></div>
+              <div class="sk-line"></div>
+              <div class="sk-line sk-line--md"></div>
+            </div>
+            <div class="skeleton-card glass">
+              <div class="sk-line sk-line--sm"></div>
+              <div class="sk-line"></div>
+              <div class="sk-line sk-line--md"></div>
+            </div>
+          </div>
+          <p id="connect-note" class="notice notice--warn" role="status" hidden>Still connecting... This is taking longer than usual. Check your connection; the queue will appear as soon as it loads.</p>
+          <p id="list-error" class="notice notice--error" role="alert" hidden></p>
+          <div id="list-empty" class="empty glass" hidden>
+            <span class="empty-mark" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h10M4 17h7"/></svg>
+            </span>
+            <h3 id="empty-title" class="empty-title"></h3>
+            <p id="empty-text" class="empty-text"></p>
+          </div>
+          <div id="post-list" class="post-list"></div>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="team-dialog" class="modal" aria-labelledby="team-title">
+    <div class="modal-inner">
+      <div class="modal-head">
+        <h2 id="team-title" class="panel-title">Team</h2>
+        <button id="team-close" class="btn btn--icon" type="button" aria-label="Close">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p class="muted">Team members can view, add and decide on posts. Admins are set in the config file and always have access.</p>
+        <form id="member-form" class="member-form" novalidate>
+          <label for="member-email" class="sr-only">Email address to add</label>
+          <input id="member-email" class="field" type="email" placeholder="name@company.com" autocomplete="off" inputmode="email" spellcheck="false">
+          <button class="btn btn--primary" type="submit">Add</button>
+        </form>
+        <p id="member-form-error" class="form-error" role="alert" hidden></p>
+        <h3 class="sub-title">Admins</h3>
+        <ul id="admin-list" class="member-list"></ul>
+        <h3 class="sub-title">Members <span id="member-count" class="sub-count"></span></h3>
+        <ul id="member-list" class="member-list"></ul>
+        <p id="member-empty" class="muted" hidden>No members yet. Add an email address above to give someone access.</p>
+        <p id="member-error" class="notice notice--error" hidden></p>
+      </div>
+    </div>
+  </dialog>
+
+  <div id="toasts" class="toasts"></div>
+
+  <noscript>
+    <p class="noscript">Post Approvals Gate needs JavaScript switched on.</p>
+  </noscript>
+</body>
+</html>
